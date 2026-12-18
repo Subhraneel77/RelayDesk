@@ -34,7 +34,6 @@ The original real-time chat remains intact. This version adds a background inten
 - [Tests and quality checks](#tests-and-quality-checks)
 - [Scaling demonstration](#scaling-demonstration)
 - [Design decisions and limitations](#design-decisions-and-limitations)
-- [Recruiter walkthrough](#recruiter-walkthrough)
 
 ## Interface preview
 
