@@ -8,7 +8,7 @@ RelayDesk is a full-stack collaboration application built around an idea that go
 
 ## Start here: intelligence edition
 
-[**Intelligence guide**](docs/INTELLIGENCE.md) · [Testing](docs/TESTING.md) · [Interview guide](docs/INTERVIEW_GUIDE.md)
+[**Intelligence guide**](docs/INTELLIGENCE.md) · [Testing](docs/TESTING.md)
 
 The original real-time chat remains intact. This version adds a background intent classifier (trained local ML + rules by default), optional real Ollama LLM integration, a review queue, assigned tasks with deadlines and blockers, a cross-conversation reminder inbox, source-linked project memory and a decision ledger. Every AI suggestion is editable and needs a human confirmation.
 
