@@ -558,16 +558,6 @@ This is a local demonstration of horizontal API replication, not a benchmark, hi
 - **Data visibility:** registered users may search a public teammate directory and query presence; group members can access existing conversation history on joining. A removed user cannot request new history or files, but previously downloaded or displayed content cannot be revoked remotely.
 - **Future improvements:** durable event outbox/consumer replay, per-message sequence numbers, stronger offline synchronization, file object storage, scoped presence, security review, load tests and observability dashboards.
 
-## Recruiter walkthrough
-
-**30-second introduction:**
-
-> RelayDesk is a real-time collaboration app with direct and group messaging. I separated relational identity and permission data from document-based chat history, used Socket.IO with Redis for cross-instance delivery, and implemented a browser outbox with stable client IDs so message retries do not duplicate database records. Its action-item workflow makes collaboration more useful than just sending text. The services are orchestrated using Docker Compose, with automated tests for membership authorization, retries and live delivery.
-
-**3-minute technical demonstration:** show two user sessions, send a message, observe typing and receipts, resolve an action, demonstrate admin/member permissions, then show the Redis adapter and unique MongoDB index. Discuss the real limitations rather than claiming production readiness.
-
-See [docs/INTERVIEW_GUIDE.md](docs/INTERVIEW_GUIDE.md) for questions, answers and a proposed CV entry, and [docs/INTELLIGENCE.md](docs/INTELLIGENCE.md) for the v2 AI workflows. Only make claims that you can explain and demonstrate yourself.
-
 ## References
 
 - [Docker Desktop for macOS](https://docs.docker.com/desktop/setup/install/mac-install/)
