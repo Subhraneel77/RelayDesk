@@ -405,10 +405,10 @@ export default function Workspace({ user, logout }) {
       if (activeRef.current === m.conversationId) {
         if (record.status === 'dismissed')
           return setError(
-            'This message was already reviewed and dismissed as a ' + kind + '.',
+            'This message was already reviewed and dismissed.',
           );
         setIntelTab(
-          record.status === 'confirmed' ? (kind === 'task' ? 'tasks' : 'decisions') : 'review',
+          record.status === 'confirmed' ? (kind === 'decision' ? 'decisions' : 'tasks') : 'review',
         );
         setIntelSignal((x) => x + 1);
       }

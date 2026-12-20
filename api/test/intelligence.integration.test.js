@@ -286,3 +286,78 @@ test(
     assert.equal((await req(path, { session: alex })).metrics.unassigned, 1);
   },
 );
+
+test('live contextual deadline change: six intervening messages, ambiguity, atomic approval and provenance', { timeout: 60000 }, async () => {
+  const [alex, jordan, outsider] = await Promise.all([register('Alex Morgan'), register('Jordan Lee'), register('Outside User')]);
+  const group = (await req('/conversations/group', {
+    session: alex, method: 'POST', status: 201,
+    body: { name: 'Contextual deadline integration', memberIds: [jordan.user.id] },
+  })).conversation;
+  const gp = '/conversations/' + group.id;
+  const path = gp + '/intelligence';
+  const send = async (text, origin = base) => (await req(gp + '/messages', {
+    session: alex, method: 'POST', status: 201, origin,
+    body: { clientId: randomUUID(), text },
+  })).message;
+  const board = () => req(path, { session: jordan, origin: second });
+  const findDraft = (sourceId, kind) => waitFor(async () => {
+    const b = await board();
+    return b.suggestions.find(s => s.sourceMessageId === sourceId && s.kind === kind);
+  });
+  const review = (r, body, session = alex, origin = base, status = 200) =>
+    req(path + '/' + r.id + '/review', { session, method: 'POST', origin, status, body: { revision: r.revision, action: 'confirm', ...body } });
+
+  const original = await send('Jordan, please prepare the investor presentation by Friday.');
+  const draft = await findDraft(original.id, 'task');
+  const previous = '2098-01-03T23:59:00.000Z';
+  const approved = (await review(draft, { ownerId: jordan.user.id, dueAt: previous })).record;
+  for (const [i, text] of ['Good morning!', 'The coffee machine works.', 'Thanks!', 'I am online.', 'Okay.', 'Great!'].entries())
+    await send(text, i % 2 ? second : base);
+  const followup = await send('Let’s push that to Monday', second);
+  const change = await findDraft(followup.id, 'task_change');
+  assert.equal(change.recommendedTargetId, approved.id);
+  assert.equal(change.candidates[0].source.id, original.id);
+  assert.equal(change.candidates[0].dueAt, previous);
+  assert.ok(change.dueAt);
+  let snapshot = await board();
+  assert.equal(snapshot.tasks.find(t => t.id === approved.id).dueAt, previous);
+  assert.ok(!snapshot.suggestions.some(s => s.sourceMessageId === followup.id && s.kind === 'task'));
+  await review(change, { targetId: approved.id, targetRevision: approved.revision, dueAt: change.dueAt }, outsider, base, 403);
+  await review(change, { targetId: approved.id, targetRevision: approved.revision + 1, dueAt: change.dueAt }, alex, base, 409);
+  const approvals = await Promise.all([
+    review(change, { targetId: approved.id, targetRevision: approved.revision, dueAt: change.dueAt }, alex, base, null),
+    review(change, { targetId: approved.id, targetRevision: approved.revision, dueAt: change.dueAt }, jordan, second, null),
+  ]);
+  assert.deepEqual(approvals.map(r => r.statusCode).sort(), [200, 409]);
+  snapshot = await board();
+  assert.equal(snapshot.tasks.length, 1);
+  const changed = snapshot.tasks.find(t => t.id === approved.id);
+  assert.equal(changed.dueAt, change.dueAt);
+  assert.equal(changed.ownerId, jordan.user.id);
+  assert.equal(changed.title, approved.title);
+  assert.equal(changed.history.filter(h => h.action === 'deadline rescheduled').length, 1);
+  assert.equal(changed.history.find(h => h.action === 'deadline rescheduled').changes.source.id, followup.id);
+  assert.equal(changed.history.find(h => h.action === 'deadline rescheduled').changes.previousDueAt, previous);
+
+  // The next vague follow-up has two earlier plausible tasks. The resolver
+  // must not choose one solely because it appeared last.
+  const secondSource = await send('Jordan, please review the vendor invoice by tomorrow.');
+  const secondDraft = await findDraft(secondSource.id, 'task');
+  const ambiguousSource = await send('Could we push that to Tuesday instead?');
+  const ambiguous = await findDraft(ambiguousSource.id, 'task_change');
+  assert.equal(ambiguous.recommendedTargetId, null);
+  assert.ok(ambiguous.candidates.some(c => c.id === approved.id));
+  assert.ok(ambiguous.candidates.some(c => c.id === secondDraft.id));
+  await review(ambiguous, { dueAt: ambiguous.dueAt }, alex, base, 400);
+  const chosenDue = ambiguous.dueAt === secondDraft.dueAt ? new Date(+new Date(ambiguous.dueAt)+86400000).toISOString() : ambiguous.dueAt;
+  const resolution = await review(ambiguous, {
+    targetId: secondDraft.id, targetRevision: secondDraft.revision, dueAt: chosenDue,
+  });
+  assert.equal(resolution.record.targetId, secondDraft.id);
+  const latest = await board();
+  const stillDraft = latest.suggestions.find(r => r.id === secondDraft.id);
+  assert.ok(stillDraft);
+  assert.equal(stillDraft.dueAt, chosenDue);
+  assert.equal(stillDraft.status, 'suggested');
+  assert.equal(latest.tasks.find(t => t.id === approved.id).dueAt, change.dueAt);
+});

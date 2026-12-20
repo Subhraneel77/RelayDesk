@@ -6,6 +6,8 @@ import { HttpError } from '../errors.js';
 import { membership, details } from '../services/conversations.js';
 import { makeProvider } from './provider.js';
 import { classifyDeadline, queryDateRange, rankEvidence } from './language.js';
+import { createRescheduleService, isEligibleTarget } from './reschedule.js';
+import { contextualSuggestion, rankTaskCandidates, detectScheduleChange } from './context.js';
 
 const projection = {
   _id: 1,
@@ -34,6 +36,7 @@ const provider = makeProvider({
   model: process.env.OLLAMA_MODEL,
 });
 const unfinished = ['open', 'in_progress', 'blocked'];
+const reschedule = createRescheduleService({collection:insights,checkMember:membership});
 const taskStatus = z.enum([...unfinished, 'completed']);
 const dueSchema = z.string().datetime({ offset: true }).nullable();
 const ownerSchema = z.string().uuid().nullable();
@@ -43,6 +46,8 @@ export const reviewSchema = z.object({
   title: z.string().trim().min(1).max(240).optional(),
   ownerId: ownerSchema.optional(),
   dueAt: dueSchema.optional(),
+  targetId: z.string().regex(/^[a-f0-9]{24}$/).optional(),
+  targetRevision: z.number().int().nonnegative().optional(),
   supersedesId: z
     .string()
     .regex(/^[a-f0-9]{24}$/)
@@ -70,6 +75,7 @@ export async function initializeIntelligence() {
   );
   await insights.createIndex({ conversationId: 1, status: 1, kind: 1, createdAt: -1 });
   await insights.createIndex({ ownerId: 1, status: 1, kind: 1, state: 1, dueAt: 1 });
+  await insights.createIndex({kind:1,status:1,updatedAt:1});
   await insights.createIndex(
     { conversationId: 1, supersedesId: 1 },
     {
@@ -81,10 +87,12 @@ export async function initializeIntelligence() {
       },
     },
   );
+  await messages.createIndex({conversationId:1,createdAt:-1,_id:-1});
   await messages.createIndex({
     kind: 1,
     'intelligence.done': 1,
     'intelligence.leaseUntil': 1,
+    createdAt: 1,
     _id: 1,
   });
 }
@@ -112,6 +120,11 @@ async function insertSuggestion(message, s, engine) {
           createdAt: new Date(),
           updatedAt: new Date(),
           history: [],
+          ...(s.kind==='task_change'&&{
+            changeType:'deadline',recommendedTargetId:s.recommendedTargetId||null,
+            resolution:s.resolution,candidates:s.candidates||[],
+            modelTargetId:s.modelTargetId||null,modelEvidenceIds:s.modelEvidenceIds||[],
+          }),
         },
       },
       { upsert: true },
@@ -119,6 +132,26 @@ async function insertSuggestion(message, s, engine) {
   } catch (e) {
     if (e.code !== 11000) throw e;
   }
+}
+
+// Gather the preceding conversation and durable task candidates. For proposals,
+// wait for earlier text messages to be processed so a draft cannot be missed
+// merely because another API replica held its lease.
+async function conversationContext(message,{waitForScan=true}={}) {
+  const priorFilter={
+    conversationId:message.conversationId,
+    $or:[{createdAt:{$lt:message.createdAt}},{createdAt:message.createdAt,_id:{$lt:message._id}}],
+  };
+  const rows=await messages.find(priorFilter,{projection:{...projection,intelligence:1}})
+    .sort({createdAt:-1,_id:-1}).limit(40).toArray();
+  if(waitForScan&&rows.some(r=>r.kind==='text'&&r.intelligence?.done!==true))return null;
+  const records=await insights.find({
+    conversationId:message.conversationId,kind:'task',
+    'source.createdAt':{$lte:message.createdAt},
+    $or:[{status:'suggested'},{status:'confirmed',state:{$in:unfinished}}],
+  },{projection:{title:1,revision:1,status:1,state:1,ownerId:1,dueAt:1,source:1}})
+    .sort({updatedAt:-1}).limit(100).toArray();
+  return {recentMessages:rows.reverse().map(source),tasks:records.map(publicRecord)};
 }
 
 // Across multiple API replicas, an atomic lease claims each message. A crash can be retried;
@@ -130,6 +163,7 @@ export function startIntelligenceWorker(notify) {
     if (stopped || busy) return;
     busy = true;
     try {
+      await reschedule.recover(notify);
       for (let i = 0; i < (mode === 'ollama' ? 1 : 30) && !stopped; i++) {
         const now = new Date(),
           lease = randomUUID();
@@ -148,10 +182,17 @@ export function startIntelligenceWorker(notify) {
               'intelligence.lease': lease,
             },
           },
-          { sort: { _id: 1 }, returnDocument: 'after', projection },
+          { sort: { createdAt:1,_id:1 }, returnDocument: 'after', projection },
         );
         if (!message) break;
         try {
+          const context=await conversationContext(message);
+          if(!context){
+            await messages.updateOne({_id:message._id,'intelligence.lease':lease},
+              {$unset:{'intelligence.lease':1,'intelligence.leaseUntil':1}});
+            break;
+          }
+          context.recentMessages=context.recentMessages.map(m=>({...m,text:m.text||''}));
           const { rows: members } = await sql.query(
             'SELECT u.id,u.name FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.conversation_id=$1',
             [message.conversationId],
@@ -159,6 +200,7 @@ export function startIntelligenceWorker(notify) {
           const result = await provider.extract(
             { ...source(message), senderId: message.senderId },
             members,
+            context,
           );
           for (const s of result.suggestions)
             await insertSuggestion(message, s, result.engine);
@@ -214,6 +256,20 @@ export async function capture(id, userId, messageId, kind) {
     { projection },
   );
   if (!message) throw new HttpError(404, 'Text message not found');
+  if(kind==='task_change'){
+    const context=await conversationContext(message,{waitForScan:false});
+    const {rows:members}=await sql.query('SELECT u.id,u.name FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.conversation_id=$1',[id]);
+    context.memberNames=members.map(m=>m.name);
+    const current={...source(message),senderId:message.senderId};
+    const ranking=rankTaskCandidates(current,context);
+    const proposal=contextualSuggestion(current,context)||{
+      kind:'task_change',title:'Possible task deadline change',changeType:'deadline',
+      dueAt:detectScheduleChange(current)?.dueAt||null,reason:'Manually captured deadline change; choose the original task and deadline.',
+      ...ranking,resolution:ranking.recommendedTargetId?'suggested_match':ranking.candidates.length?'ambiguous':'unresolved',
+    };
+    await insertSuggestion(message,proposal,'manual');
+    return publicRecord(await insights.findOne({conversationId:id,sourceMessageId:messageId,kind}));
+  }
   await insertSuggestion(
     message,
     {
@@ -280,6 +336,7 @@ export async function review(id, userId, recordId, input) {
     throw new HttpError(409, 'This suggestion has already been reviewed.');
   if (input.action === 'dismiss')
     return changeRecord(r, { status: 'dismissed' }, actorEntry(userId, 'dismissed', {}));
+  if(r.kind==='task_change')return reschedule.approve(r,userId,input);
   const title = input.title || r.title;
   const set = { status: 'confirmed', title, confirmedAt: new Date(), confirmedBy: userId };
   if (r.kind === 'task') {
@@ -435,6 +492,23 @@ export async function dashboard(id, userId) {
         .limit(1)
         .next(),
     ]);
+  // The stored candidate evidence remains immutable; current task snapshots
+  // are separately hydrated so reviewers see edits/confirmations since scanning.
+  const proposalIds=[...new Set(suggestions.filter(r=>r.kind==='task_change').flatMap(r=>(r.candidates||[]).map(c=>c.id)))];
+  const liveCandidates=proposalIds.length?await insights.find({
+    conversationId:id,kind:'task',_id:{$in:proposalIds.map(v=>new ObjectId(v))},
+  }).toArray():[];
+  const byId=new Map(liveCandidates.map(t=>[t._id.toHexString(),t]));
+  const publicSuggestions=suggestions.map(r=>{
+    if(r.kind!=='task_change')return publicRecord(r);
+    return {...publicRecord(r),candidates:(r.candidates||[]).map(c=>{
+      const live=byId.get(c.id);
+      if(!isEligibleTarget(live,r))return {...c,unavailable:true};
+      return {...c,originalDueAt:c.dueAt,originalRevision:c.revision,title:live.title,
+        dueAt:live.dueAt||null,revision:live.revision,status:live.status,state:live.state||null,
+        ownerId:live.ownerId||null,unavailable:false};
+    })};
+  });
   const count = (k) => stats[k]?.[0]?.n || 0;
   const states = Object.fromEntries(stats.states.map((s) => [s._id, s.n]));
   const superseded = new Set(links.map((l) => l.supersedesId));
@@ -459,7 +533,7 @@ export async function dashboard(id, userId) {
       legacyOpen: legacy.find((s) => s._id === 'open')?.n || 0,
       legacyResolved: legacy.find((s) => s._id === 'resolved')?.n || 0,
     },
-    suggestions: suggestions.map(publicRecord),
+    suggestions: publicSuggestions,
     tasks: tasks.map((r) => ({
       ...publicRecord(r),
       deadline: r.state === 'completed' ? null : classifyDeadline(r.dueAt, now),
@@ -521,6 +595,8 @@ export async function memory(id, userId, question) {
           ownerId: 1,
           dueAt: 1,
           supersedesId: 1,
+          targetId: 1,
+          previousDueAt: 1,
         },
       },
     )
@@ -551,6 +627,7 @@ export async function memory(id, userId, question) {
       state: r.state,
       owner: members.find((m) => m.id === r.ownerId)?.name || null,
       dueAt: r.dueAt,
+      ...(r.kind==='task_change'&&{targetId:r.targetId,previousDueAt:r.previousDueAt}),
       superseded: superseded.has(r._id.toHexString()),
     });
     bySource.set(r.sourceMessageId, list);

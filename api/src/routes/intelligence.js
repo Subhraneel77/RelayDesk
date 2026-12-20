@@ -40,7 +40,7 @@ export function intelligenceRouter({ notify }) {
   );
   router.post(base + '/capture', async (req, res) => {
     const { messageId, kind } = z
-      .object({ messageId: mongoId, kind: z.enum(['task', 'decision']) })
+      .object({ messageId: mongoId, kind: z.enum(['task', 'decision', 'task_change']) })
       .parse(req.body);
     await changed(req, res, await capture(id(req), user(req), messageId.toLowerCase(), kind));
   });

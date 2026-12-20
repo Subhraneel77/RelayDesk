@@ -47,7 +47,7 @@ function useEscape(close) {
   }, [close]);
 }
 
-function Source({ data, path }) {
+function Source({ data, path, label = 'Original message' }) {
   const [original, setOriginal] = useState(null);
   const [error, setError] = useState('');
   async function load(e) {
@@ -63,7 +63,7 @@ function Source({ data, path }) {
   return (
     <details className="intel-source" onToggle={load}>
       <summary>
-        <BookOpen size={14} /> Original message · {data.senderName}
+        <BookOpen size={14} /> {label} · {data.senderName}
         <ChevronDown size={14} />
       </summary>
       <div>
@@ -213,6 +213,92 @@ function ReviewCard({ r, path, members, uid, decisions, change }) {
       </form>
     </article>
   );
+}
+// Deadline proposals resolve references to an existing task rather than creating
+// a duplicate. The displayed revision is pinned until the reviewer acknowledges
+// any intervening edits; the server checks both revisions atomically.
+function ChangeCard({r,path,members,tasks,suggestions,change}) {
+  const valid = t => t && !t.unavailable && t.source &&
+    (new Date(t.source.createdAt)<new Date(r.source.createdAt) ||
+      (+new Date(t.source.createdAt)===+new Date(r.source.createdAt)&&t.source.id<r.source.id)) &&
+    (t.status==='suggested'||(t.status==='confirmed'&&['open','in_progress','blocked'].includes(t.state)));
+  const ranked=(r.candidates||[]).filter(valid);
+  const known=new Map(ranked.map(c=>[c.id,c]));
+  for(const t of [...tasks,...suggestions.filter(s=>s.kind==='task')])
+    if(valid(t)&&!known.has(t.id)) known.set(t.id,t);
+  const options=[...known.values()];
+  const initial=known.get(r.recommendedTargetId);
+  const [selectedId,setSelectedId]=useState(initial?.id||'');
+  const [seenRevision,setSeenRevision]=useState(initial?.revision??null);
+  const [due,setDue]=useState(dateInput(r.dueAt));
+  const [busy,setBusy]=useState(false),[error,setError]=useState('');
+  const selected=known.get(selectedId);
+  const stale=!!selected&&seenRevision!==selected.revision;
+  const unchanged=!!selected?.dueAt&&!!due&&+new Date(due)===+new Date(selected.dueAt);
+  function choose(id){
+    setSelectedId(id);
+    setSeenRevision(known.get(id)?.revision??null);
+    setError('');
+  }
+  async function save(action){
+    setBusy(true);setError('');
+    try{
+      await api(path+'/'+r.id+'/review',{method:'POST',body:{
+        revision:r.revision,action,
+        ...(action==='confirm'?{targetId:selected.id,targetRevision:seenRevision,dueAt:isoDate(due)}:{}),
+      }});
+      await change();
+    }catch(e){setError(e.message);if(e.status===409)void change();}
+    finally{setBusy(false);}
+  }
+  return <article className="intel-card" data-record-id={r.id}>
+    <div className="intel-card-top">
+      <span className="intel-type task"><Clock size={15}/> Proposed deadline change</span>
+      <EngineTag engine={r.engine}/>
+    </div>
+    <h3>{r.title}</h3>
+    <p className="intel-reason">{r.reason}</p>
+    <div className="intel-record-meta"><b>Follow-up message — {r.source.senderName}</b><p>{r.source.text}</p><small>{formatDate(r.source.createdAt)}</small></div>
+    <Source data={r.source} path={path} label="Open follow-up evidence"/>
+    {r.resolution!=='suggested_match'&&<p className="intel-warning">Reference is ambiguous or unresolved. Choose the correct earlier task; nothing changes automatically.</p>}
+    {r.reviewError&&<p className="intel-error" role="alert">{r.reviewError}</p>}
+    {!!ranked.length&&<div className="intel-section-heading"><h3>Possible matches</h3><p>Ranked by task wording and earlier chat evidence, not a calibrated confidence score.</p></div>}
+    {ranked.slice(0,5).map(c=><div key={c.id} className="intel-record-meta">
+      <b>{c.title}</b><p className="intel-meta">{c.status==='suggested'?'Unconfirmed draft':stateNames[c.state]||c.state} · {nameFor(members,c.ownerId)} · {formatDate(c.dueAt)}</p>
+      {c.id===r.recommendedTargetId&&<small>Recommended match · </small>}
+      {c.id===r.modelTargetId&&<small>Model-suggested link · </small>}
+      <small>{(c.reasons||[]).join(' ')||'Existing task; no strong textual link.'}</small>
+      <p>{c.source.text.slice(0,220)}{c.source.text.length>220?'…':''}</p>
+      <button className="intel-secondary" type="button" onClick={()=>choose(c.id)}>{selectedId===c.id?'Selected — review again':'Choose this task'}</button>
+    </div>)}
+    <form onSubmit={e=>{e.preventDefault();if(!stale&&selected&&due&&!unchanged)void save('confirm');}}>
+      <label>Task to reschedule<select aria-label="Task to reschedule" required value={selectedId} onChange={e=>choose(e.target.value)}>
+        <option value="">Select an earlier task</option>
+        {options.map(c=><option key={c.id} value={c.id}>{c.title} ({c.status==='suggested'?'draft':stateNames[c.state]||'open'})</option>)}
+      </select></label>
+      {selected&&<>
+        <div className="intel-fields two">
+          <div className="intel-record-meta"><small>Current deadline</small><p><b>{formatDate(selected.dueAt)}</b></p></div>
+          <label>Proposed deadline (your local time)<input aria-label="Proposed deadline" type="datetime-local" value={due} required onChange={e=>setDue(e.target.value)}/></label>
+        </div>
+        {!!selected.originalDueAt&&+new Date(selected.originalDueAt)!==+new Date(selected.dueAt||0)&&
+          <p className="intel-warning">When this proposal was detected, the deadline was {formatDate(selected.originalDueAt)}.</p>}
+        <Source data={selected.source} path={path} label="Original task evidence"/>
+        {(selected.evidence||[]).map(e=><Source key={e.id} data={e} path={path} label="Intervening discussion"/>)}
+        {selected.status==='suggested'&&<p className="intel-note">The original task is still a draft. Confirming this change edits its deadline but does not confirm the task itself.</p>}
+      </>}
+      {!selected&&<label>Proposed deadline (your local time)<input aria-label="Proposed deadline" type="datetime-local" value={due} required onChange={e=>setDue(e.target.value)}/></label>}
+      {!r.dueAt&&<p className="intel-warning">The message did not specify one unambiguous date/time. Enter it manually.</p>}
+      {stale&&<div className="intel-warning">The task changed since you selected it. Verify the current details before proceeding. <button type="button" className="intel-secondary" onClick={()=>choose(selected.id)}>Use current revision</button></div>}
+      {selectedId&&!selected&&<p className="intel-warning">The previously selected task is no longer available. Choose another or dismiss.</p>}
+      {unchanged&&<p className="intel-warning">The proposed deadline is already the current deadline.</p>}
+      {error&&<p className="intel-error" role="alert">{error}</p>}
+      <div className="intel-card-actions">
+        <button type="button" className="intel-secondary" disabled={busy} onClick={()=>save('dismiss')}>Dismiss</button>
+        <button type="submit" className="primary" disabled={busy||!selected||!due||stale||unchanged}><Check size={16}/> Confirm deadline change</button>
+      </div>
+    </form>
+  </article>;
 }
 function TaskCard({ r, path, members, uid, change }) {
   const [edit, setEdit] = useState(false),
@@ -370,6 +456,8 @@ function TaskCard({ r, path, members, uid, change }) {
           .map((h, i) => (
             <div key={i}>
               {h.action} · {nameFor(members, h.actorId)} <small>{formatDate(h.at)}</small>
+              {h.action==='deadline rescheduled'&&<><p>{formatDate(h.changes.previousDueAt)} → {formatDate(h.changes.dueAt)}</p>
+                {h.changes.source&&<Source data={h.changes.source} path={path} label="Change evidence"/>}</>}
             </div>
           ))}
       </details>
@@ -490,7 +578,7 @@ function Memory({ path }) {
               <p>{s.text}</p>
               {s.records?.map((r, j) => (
                 <div className="intel-record-meta" key={j}>
-                  {r.kind === 'decision' ? 'Decision' : 'Task'} ·{' '}
+                  {r.kind === 'decision' ? 'Decision' : r.kind==='task_change'?'Deadline change':'Task'} ·{' '}
                   {r.superseded
                     ? 'Superseded'
                     : r.status === 'suggested'
@@ -498,6 +586,7 @@ function Memory({ path }) {
                       : stateNames[r.state] || r.status || r.state}{' '}
                   · {r.title}
                   {r.owner ? ' · ' + r.owner : ''}
+                  {r.dueAt ? ' · Deadline: '+formatDate(r.dueAt) : ''}
                 </div>
               ))}
               <Source data={s} path={path} />
@@ -730,7 +819,9 @@ export function Intelligence({ conversation, user, signal, close, initialTab = '
                 </p>
               </div>
               {data.suggestions.length
-                ? data.suggestions.map((r) => (
+                ? data.suggestions.map((r) => r.kind==='task_change'? (
+                    <ChangeCard key={r.id+':'+r.revision} {...{r,path,members,tasks:data.tasks,suggestions:data.suggestions,change:refresh}}/>
+                  ) : (
                     <ReviewCard
                       key={r.id + ':' + r.revision}
                       {...{

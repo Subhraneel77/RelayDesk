@@ -77,9 +77,10 @@ export default function Message({ message: m, self, group, onResolve, onCapture 
               <summary title="Capture this message">
                 <Sparkles size={13} /> Capture
               </summary>
-              <div>
+              <div style={{ flexWrap: 'wrap' }}>
                 <button onClick={() => onCapture(m, 'task')}>As task</button>
                 <button onClick={() => onCapture(m, 'decision')}>As decision</button>
+                <button onClick={() => onCapture(m, 'task_change')}>As deadline change</button>
               </div>
             </details>
           )}

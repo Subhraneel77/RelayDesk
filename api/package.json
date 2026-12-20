@@ -7,7 +7,7 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "seed": "node src/seed.js",
-    "test": "node --test test/unit.test.js test/intelligence.test.js",
+    "test": "node --test test/unit.test.js test/intelligence.test.js test/context.test.js test/reschedule.test.js",
     "test:integration": "node --test test/integration.test.js test/intelligence.integration.test.js",
     "test:model": "node --test test/ollama-live.test.js"
   },
