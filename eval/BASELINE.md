@@ -49,3 +49,4 @@ python3 eval/run_eval.py --min-f1 0.84 --min-class-f1 0.78
 The CI workflow fails if production macro-F1 is below **0.84** or any of the four class F1 scores is below **0.78**. The script writes JSON even when a score gate fails and returns exit status 1. These floors allow small changes while protecting against a single-class collapse. CI keeps the full result as an artifact; comparing latency requires equivalent hardware and workloads. The gate passed locally; an intentional 0.99 gate was also verified to fail with exit 1.
 
 Real Ollama weights are not evaluated by this deterministic offline benchmark. The existing contract tests cover its HTTP response validation and fallback; run the explicit live model suite on a configured Ollama instance for inference checks.
+
