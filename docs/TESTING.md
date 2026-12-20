@@ -114,3 +114,29 @@ Optional `RELAY_SCREENSHOTS=docs` writes fresh evidence screenshots. `RELAY_BASE
 For model testing, follow [INTELLIGENCE.md](INTELLIGENCE.md#b-optional-actual-private-language-model-through-ollama); the real-model suite is deliberately separate so ordinary tests do not require a multi-gigabyte download.
 
 The recorded successful run used two directly launched Node processes and live datastores, not containers. These results establish functional prototype behavior, not a penetration test, production reliability guarantee, real-world classifier accuracy study or internet-scale load benchmark.
+
+## Contextual intelligence and model-regression record — 2026-12-20
+
+This section supersedes earlier test counts, not the historical v2 live-service record.
+
+| Check | Result |
+| --- | --- |
+| Backend unit/contract (`npm test --prefix api`) | PASS — 23 top-level tests, including 39/39 context challenge scenarios |
+| Frontend model (`npm test --prefix web`) | PASS — 2 top-level tests |
+| Production frontend build | PASS |
+| Production local intent (model regression) | PASS — 139/160 correct, 0.874 macro-F1; see [baseline](../eval/BASELINE.md) |
+| Regression gate | PASS — macro-F1 ≥ 0.84, each class F1 ≥ 0.78; explicit failing gate also returned status 1 |
+| Integration suite | 3 top-level suites; supplied in the repo, not rerun here because Docker/database services were unavailable |
+| Real Ollama model | Not run; HTTP fixture tested, real inference requires the configured model |
+| GitHub Actions | Workflow updated to run the eval and two API replicas; execution requires pushing to GitHub |
+
+The contextual approval service's storage/race/recovery behaviors are exercised by in-memory collection test doubles; this is not a substitute for live MongoDB integration. The README animation uses the existing real v2 screenshots, not new live video. The single-message regression set is synthetic and does not prove real-world accuracy or multi-turn linking accuracy.
+
+Run the model regression independently of the stack from the repository root:
+
+```bash
+npm ci --prefix api
+python3 eval/run_eval.py --min-f1 0.84 --min-class-f1 0.78
+```
+
+The Python entry point runs the production JavaScript provider and writes `eval/results.json`; CI stores a fresh result artifact. See [setup](SETUP.md) for the disposable two-replica integration commands.
