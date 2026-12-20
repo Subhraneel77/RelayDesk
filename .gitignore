@@ -1,1 +1,49 @@
+# Environment variables & secrets
 .env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+api/node_modules/
+web/node_modules/
+
+# Build & coverage outputs
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Python (eval scripts)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Patch & temporary files
+*.patch
+*.rej
+*.orig
+tmp/
+
+# OS files (macOS / Windows)
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+Desktop.ini
+
+# Editors & IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
